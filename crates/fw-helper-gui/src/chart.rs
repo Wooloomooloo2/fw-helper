@@ -710,16 +710,10 @@ pub fn draw_metric(
     // The card is as tall as the grid makes it, so the plot takes whatever the header
     // and the axis leave rather than a fixed height that would scroll the page.
     let size = PlotSize::Fill(h - AXIS_H - 4.0);
-    let bottom = draw_strip(cr, &p, &strip, d, 0.0, w, size, &x_of, t_min, t_span, plot_w);
-    draw_time_axis(
-        cr,
-        &p,
-        bottom + 4.0,
-        w,
-        t_min,
-        t_min + t_span,
-        &x_of,
+    let bottom = draw_strip(
+        cr, &p, &strip, d, 0.0, w, size, &x_of, t_min, t_span, plot_w,
     );
+    draw_time_axis(cr, &p, bottom + 4.0, w, t_min, t_min + t_span, &x_of);
 }
 
 /// Draw a time axis on its own.

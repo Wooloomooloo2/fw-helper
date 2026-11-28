@@ -275,7 +275,12 @@ impl MonitorPage {
             .spacing(2)
             .build();
         let more_popover = gtk::Popover::builder().child(&more).build();
-        for b in [&notes_button, &summary_button, &battery_button, &delete_button] {
+        for b in [
+            &notes_button,
+            &summary_button,
+            &battery_button,
+            &delete_button,
+        ] {
             b.add_css_class("flat");
             // Every one of these opens something else, so the menu gets out of its way.
             let pop = more_popover.clone();

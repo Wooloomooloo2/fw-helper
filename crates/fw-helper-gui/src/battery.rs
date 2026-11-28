@@ -487,7 +487,9 @@ impl BatteryPage {
                     span(now.saturating_sub(when))
                 ),
             ),
-            None => self.charged.set("\u{2014}", "last charged \u{00b7} no unplug logged yet"),
+            None => self
+                .charged
+                .set("\u{2014}", "last charged \u{00b7} no unplug logged yet"),
         }
 
         let bat = std::fs::read_dir(fs.path("sys/class/power_supply"))

@@ -147,6 +147,35 @@ fn frame_logging_group() -> adw::PreferencesGroup {
     group
 }
 
+/// The one-time setup for benchmarking: MangoHud's launch options, the recording
+/// shortcut, and where things are kept.
+fn setup_popover() -> gtk::Popover {
+    // Says plainly what this page cannot do, rather than leaving someone to discover it
+    // by alt-tabbing out of a fullscreen game and finding nothing.
+    let hint = gtk::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .css_classes(["stat-label"])
+        .label(
+            "A recording keeps running after this window is closed. Saved runs, notes and \
+             reports are in ~/Documents/FW Benchmark.",
+        )
+        .build();
+    let body = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(12)
+        .margin_top(6)
+        .margin_bottom(6)
+        .margin_start(6)
+        .margin_end(6)
+        .width_request(460)
+        .build();
+    body.append(&frame_logging_group());
+    body.append(&crate::shortcut::row());
+    body.append(&hint);
+    gtk::Popover::builder().child(&body).build()
+}
+
 fn button(label: &str, tip: &str) -> gtk::Button {
     gtk::Button::builder()
         .label(label)
@@ -207,90 +236,98 @@ impl MonitorPage {
         let compare_button = button("Compare\u{2026}", "Compare runs against a baseline");
         let battery_button = button("Battery", "Time on battery and where the charge went");
 
-        // The status and Record share the first line - recording is the one action that
-        // must never be wrapped out of sight. The rest wrap, so a narrow window grows a
-        // row of buttons instead of a horizontal scrollbar.
+        // One line: what is on screen, the actions on it, and Record at the end -
+        // recording is the one action that must never be wrapped out of sight. The status
+        // ellipsizes and the other buttons wrap, so a narrow window grows a row of
+        // buttons instead of a horizontal scrollbar. Every pixel of height this bar does
+        // not take is chart.
         let status = gtk::Label::builder()
             .xalign(0.0)
             .hexpand(true)
-            .wrap(true)
-            .css_classes(["title-4"])
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["heading"])
             .label("Live \u{b7} last 5 minutes")
             .build();
-        let top = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(12)
+        // Ellipsized, so the whole of it has to be somewhere.
+        status
+            .bind_property("label", &status, "tooltip-text")
+            .sync_create()
             .build();
-        top.append(&status);
-        top.append(&record_button);
-        let buttons = gtk::FlowBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .homogeneous(false)
-            .max_children_per_line(10)
-            .column_spacing(6)
-            .row_spacing(6)
+        // The actions that change what is on screen stay in the bar; the ones on the
+        // run being viewed, and the jump to the Battery page, go in a menu. Eight
+        // buttons in a row needed a second row, which is chart height, and a flow box
+        // beside the status cannot be measured without GTK complaining.
+        let buttons = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
+            .valign(gtk::Align::Center)
             .build();
         for b in [
             open_button.upcast_ref::<gtk::Widget>(),
             live_button.upcast_ref(),
             save_button.upcast_ref(),
-            notes_button.upcast_ref(),
-            summary_button.upcast_ref(),
             compare_button.upcast_ref(),
-            battery_button.upcast_ref(),
-            delete_button.upcast_ref(),
         ] {
-            // A child that hides with its button, so a hidden one leaves no gap.
-            let child = gtk::FlowBoxChild::builder()
-                .child(b)
-                .focusable(false)
-                .build();
-            b.bind_property("visible", &child, "visible")
-                .sync_create()
-                .build();
-            buttons.append(&child);
+            buttons.append(b);
         }
-        let bar = gtk::Box::builder()
+        let more = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(8)
+            .spacing(2)
             .build();
-        bar.append(&top);
+        let more_popover = gtk::Popover::builder().child(&more).build();
+        for b in [&notes_button, &summary_button, &battery_button, &delete_button] {
+            b.add_css_class("flat");
+            // Every one of these opens something else, so the menu gets out of its way.
+            let pop = more_popover.clone();
+            b.connect_clicked(move |_| pop.popdown());
+            more.append(b);
+        }
+        let more_button = gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .tooltip_text("This run's notes, summary and delete; the Battery page")
+            .popover(&more_popover)
+            .valign(gtk::Align::Center)
+            .build();
+        buttons.append(&more_button);
+        // Getting a game's frame rate in, and the recording shortcut: set up once, then
+        // never looked at again, so behind a button rather than under the charts.
+        let setup = setup_popover();
+        let setup_button = gtk::MenuButton::builder()
+            .icon_name("applications-games-symbolic")
+            .tooltip_text("Frame rate logging and the recording shortcut")
+            .popover(&setup)
+            .valign(gtk::Align::Center)
+            .build();
+        let bar = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
+            .build();
+        bar.append(&status);
         bar.append(&buttons);
+        bar.append(&setup_button);
+        bar.append(&record_button);
 
         let summary = gtk::Label::builder()
             .xalign(0.0)
             .wrap(true)
             .css_classes(["stat-label"])
+            .visible(false)
             .build();
-
-        // Says plainly what this page cannot do, rather than leaving someone to
-        // discover it by alt-tabbing out of a fullscreen game and finding nothing.
-        let hint = gtk::Label::builder()
-            .xalign(0.0)
-            .wrap(true)
-            .css_classes(["stat-label"])
-            .label(
-                "A recording keeps running after this window is closed. Saved runs, notes \
-                 and reports are in ~/Documents/FW Benchmark.",
-            )
-            .build();
-        let frame_logging = frame_logging_group();
-        let shortcut_row = crate::shortcut::row();
+        // An empty label still takes a line of height, and in the live view it is
+        // always empty.
+        summary.connect_label_notify(|l| l.set_visible(!l.label().is_empty()));
 
         let column = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(12)
-            .margin_top(12)
-            .margin_bottom(18)
-            .margin_start(18)
-            .margin_end(18)
+            .spacing(10)
+            .margin_top(10)
+            .margin_bottom(12)
+            .margin_start(12)
+            .margin_end(12)
             .build();
         column.append(&bar);
         column.append(&summary);
         column.append(&chart.widget);
-        column.append(&hint);
-        column.append(&frame_logging);
-        column.append(&shortcut_row);
 
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)

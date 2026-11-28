@@ -83,12 +83,50 @@ struct ChartData {
     to: u64,
 }
 
+/// A number with a caption under it, on a card: the same shape as the Overview's.
+struct Stat {
+    card: gtk::Box,
+    value: gtk::Label,
+    caption: gtk::Label,
+}
+
+impl Stat {
+    fn new() -> Self {
+        let value = cell("\u{2014}", 0.5, &["stat-value"]);
+        let caption = cell("", 0.5, &["stat-label"]);
+        caption.set_wrap(true);
+        caption.set_justify(gtk::Justification::Center);
+        // Wraps rather than widening the card, so four sit side by side.
+        caption.set_max_width_chars(24);
+        let card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .css_classes(["card", "stat-card"])
+            .build();
+        card.append(&value);
+        card.append(&caption);
+        Self {
+            card,
+            value,
+            caption,
+        }
+    }
+
+    fn set(&self, value: &str, caption: &str) {
+        self.value.set_label(value);
+        self.caption.set_label(caption);
+    }
+}
+
 pub struct BatteryPage {
     pub widget: gtk::Widget,
-    status_row: adw::ActionRow,
-    left_row: adw::ActionRow,
-    charged_row: adw::ActionRow,
-    health_row: adw::ActionRow,
+    /// The discharge table beside the chart. Public so the window's breakpoint can
+    /// stack the two on a narrow window.
+    pub columns: gtk::Box,
+    status: Stat,
+    left: Stat,
+    charged: Stat,
+    health: Stat,
     discharge_group: adw::PreferencesGroup,
     discharge_grid: RefCell<gtk::Grid>,
     chart: gtk::DrawingArea,
@@ -130,17 +168,29 @@ fn toggle_pair(labels: &[&str]) -> (gtk::Box, Vec<gtk::ToggleButton>) {
 
 impl BatteryPage {
     pub fn new() -> Rc<Self> {
-        let status_row = adw::ActionRow::builder().title("Battery").build();
-        let left_row = adw::ActionRow::builder()
-            .title("Time left")
-            .subtitle("at this discharge's screen-on average")
-            .visible(false)
+        // Now, as four numbers across the top rather than four full-width list rows:
+        // each is one figure and a line of context, which is what a card is for.
+        let (status, left, charged, health) = (Stat::new(), Stat::new(), Stat::new(), Stat::new());
+        left.card.set_visible(false);
+        let stats = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .homogeneous(true)
+            .min_children_per_line(2)
+            .max_children_per_line(4)
+            .column_spacing(10)
+            .row_spacing(10)
             .build();
-        let charged_row = adw::ActionRow::builder().title("Last charged to").build();
-        let health_row = adw::ActionRow::builder().title("Health").build();
-        let now_group = adw::PreferencesGroup::builder().title("Now").build();
-        for r in [&status_row, &left_row, &charged_row, &health_row] {
-            now_group.add(r);
+        for s in [&status, &left, &charged, &health] {
+            let child = gtk::FlowBoxChild::builder()
+                .child(&s.card)
+                .focusable(false)
+                .build();
+            // Hidden with its card, so a missing "time left" leaves no gap.
+            s.card
+                .bind_property("visible", &child, "visible")
+                .sync_create()
+                .build();
+            stats.append(&child);
         }
 
         let discharge_group = adw::PreferencesGroup::builder()
@@ -155,8 +205,9 @@ impl BatteryPage {
         discharge_group.add(&discharge_grid);
 
         let chart = gtk::DrawingArea::builder()
-            .content_height(170)
+            .content_height(150)
             .hexpand(true)
+            .vexpand(true)
             .css_classes(["card"])
             .build();
         let (range_box, range_buttons) = toggle_pair(&["24 hours", "7 days"]);
@@ -189,35 +240,50 @@ impl BatteryPage {
             .orientation(gtk::Orientation::Vertical)
             .build();
         // The table is wider than a phone-width window; scroll it rather than squash it.
+        // And it grows a row a day, so it takes whatever height the page has left and
+        // scrolls within that, rather than pushing the whole page into a scroll.
         let history_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Automatic)
-            .vscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .min_content_height(90)
+            .vexpand(true)
             .child(&history_box)
             .build();
         history_group.add(&history_scroll);
+        history_group.set_vexpand(true);
 
         let footer = cell("", 0.0, &["dim-label", "caption"]);
         footer.set_wrap(true);
 
+        // The discharge table is narrow and short, the chart wide: side by side they
+        // take the height of one, where stacked they took both.
+        let columns = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(24)
+            .build();
+        columns.append(&discharge_group);
+        columns.append(&chart_group);
+
         let column = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(18)
-            .margin_top(18)
-            .margin_bottom(18)
-            .margin_start(18)
-            .margin_end(18)
+            .spacing(14)
+            .margin_top(12)
+            .margin_bottom(12)
+            .margin_start(12)
+            .margin_end(12)
             .build();
         for w in [
-            now_group.upcast_ref::<gtk::Widget>(),
-            discharge_group.upcast_ref(),
-            chart_group.upcast_ref(),
+            stats.upcast_ref::<gtk::Widget>(),
+            columns.upcast_ref(),
             history_group.upcast_ref(),
             footer.upcast_ref(),
         ] {
             column.append(w);
         }
+        // Tightens only past the maximum, so a laptop-sized window uses its full width.
         let clamp = adw::Clamp::builder()
-            .maximum_size(1000)
+            .maximum_size(1400)
+            .tightening_threshold(1400)
             .child(&column)
             .build();
         let scroll = gtk::ScrolledWindow::builder()
@@ -237,10 +303,11 @@ impl BatteryPage {
 
         let page = Rc::new(Self {
             widget: scroll.upcast(),
-            status_row,
-            left_row,
-            charged_row,
-            health_row,
+            columns,
+            status,
+            left,
+            charged,
+            health,
             discharge_group,
             discharge_grid: RefCell::new(discharge_grid),
             chart,
@@ -300,10 +367,13 @@ impl BatteryPage {
         let entries = match std::fs::read_to_string(&path) {
             Ok(text) => parse(&text),
             Err(e) => {
-                self.status_row.set_subtitle(&format!(
-                    "No battery log at {} ({e}). fw-helperd 0.6.5 or later writes it.",
-                    path.display()
-                ));
+                self.status.set(
+                    "\u{2014}",
+                    &format!(
+                        "No battery log at {} ({e}). fw-helperd 0.6.5 or later writes it.",
+                        path.display()
+                    ),
+                );
                 return;
             }
         };
@@ -369,36 +439,28 @@ impl BatteryPage {
             .map(|p| format!("{p}%"))
             .unwrap_or_else(|| "?".into());
         let status = t.battery_status.clone().unwrap_or_default();
-        let (title, subtitle) = match t.on_ac {
+        let caption = match t.on_ac {
             Some(false) => {
                 let d = last_discharge(entries, Some(live));
-                let dur = d
+                let mut parts = vec![d
                     .as_ref()
                     .filter(|d| d.ongoing)
-                    .map(|d| format!(" for {}", span(d.to - d.from)))
-                    .unwrap_or_default();
-                (
-                    format!("{pct}, on battery{dur}"),
-                    t.system_watts
-                        .map(|w| format!("drawing {w:.1} W right now"))
-                        .unwrap_or_default(),
-                )
+                    .map(|d| format!("on battery for {}", span(d.to - d.from)))
+                    .unwrap_or_else(|| "on battery".into())];
+                if let Some(w) = t.system_watts {
+                    parts.push(format!("drawing {w:.1} W"));
+                }
+                parts.join(" \u{00b7} ")
             }
-            _ => (
-                format!("{pct}, on mains"),
-                // "Not charging" on mains is the charge limit holding, which is the
-                // one reading people tend to mistake for a fault.
-                match status.as_str() {
-                    "Not charging" => "not charging: the charge limit is holding".into(),
-                    "Discharging" => {
-                        "discharging on mains: settling down to the charge limit".into()
-                    }
-                    s => s.to_lowercase(),
-                },
-            ),
+            // "Not charging" on mains is the charge limit holding, which is the one
+            // reading people tend to mistake for a fault.
+            _ => match status.as_str() {
+                "Not charging" => "on mains \u{00b7} the charge limit is holding".into(),
+                "Discharging" => "on mains \u{00b7} settling down to the charge limit".into(),
+                s => format!("on mains \u{00b7} {}", s.to_lowercase()),
+            },
         };
-        self.status_row.set_title(&title);
-        self.status_row.set_subtitle(&subtitle);
+        self.status.set(&pct, &caption);
 
         let left = last_discharge(entries, Some(live))
             .filter(|d| d.ongoing)
@@ -407,29 +469,25 @@ impl BatteryPage {
             .zip(t.battery_wh);
         match left {
             Some((w, wh)) => {
-                self.left_row.set_visible(true);
-                self.left_row
-                    .set_title(&format!("About {} left", span((wh / w * 3600.0) as u64)));
-                self.left_row.set_subtitle(&format!(
-                    "{wh:.1} Wh at this discharge's screen-on average of {w:.1} W"
-                ));
+                self.left.card.set_visible(true);
+                self.left.set(
+                    &span((wh / w * 3600.0) as u64),
+                    &format!("left \u{00b7} {wh:.1} Wh at this discharge's screen-on {w:.1} W"),
+                );
             }
-            None => self.left_row.set_visible(false),
+            None => self.left.card.set_visible(false),
         }
 
         match last_charged_to(entries) {
-            Some((when, p)) => {
-                self.charged_row.set_title(&format!("Last charged to {p}%"));
-                self.charged_row.set_subtitle(&format!(
-                    "unplugged {} ({} ago)",
-                    local(when, "%a %-d %b %H:%M"),
+            Some((when, p)) => self.charged.set(
+                &format!("{p}%"),
+                &format!(
+                    "last charged \u{00b7} unplugged {}, {} ago",
+                    local(when, "%a %H:%M"),
                     span(now.saturating_sub(when))
-                ));
-            }
-            None => {
-                self.charged_row.set_title("Last charged to");
-                self.charged_row.set_subtitle("no unplug logged yet");
-            }
+                ),
+            ),
+            None => self.charged.set("\u{2014}", "last charged \u{00b7} no unplug logged yet"),
         }
 
         let bat = std::fs::read_dir(fs.path("sys/class/power_supply"))
@@ -438,7 +496,8 @@ impl BatteryPage {
             .filter_map(|e| e.ok())
             .map(|e| format!("sys/class/power_supply/{}", e.file_name().to_string_lossy()))
             .find(|rel| fs.read_string(&format!("{rel}/type")).ok().as_deref() == Some("Battery"));
-        let mut parts = Vec::new();
+        let mut parts = vec!["health".to_string()];
+        let mut design_pct = None;
         if let Some(rel) = bat {
             let r = |f: &str| fs.read_u64(&format!("{rel}/{f}")).ok();
             let pair = match (r("charge_full"), r("charge_full_design")) {
@@ -446,10 +505,7 @@ impl BatteryPage {
                 _ => r("energy_full").zip(r("energy_full_design")),
             };
             if let Some((f, d)) = pair.filter(|(_, d)| *d > 0) {
-                parts.push(format!(
-                    "{:.0}% of design capacity",
-                    f as f64 * 100.0 / d as f64
-                ));
+                design_pct = Some(format!("{:.0}%", f as f64 * 100.0 / d as f64));
             }
             if let Some(c) = r("cycle_count") {
                 parts.push(format!("{c} cycles"));
@@ -458,8 +514,15 @@ impl BatteryPage {
         if let Some(full) = t.battery_wh_full {
             parts.push(format!("{full:.1} Wh when full"));
         }
-        self.health_row.set_title("Health");
-        self.health_row.set_subtitle(&parts.join(" \u{00b7} "));
+        // The value is capacity against design; say so where there is room, which is
+        // the caption, since a bare "101%" beside the charge reads as a second charge.
+        if design_pct.is_some() {
+            parts[0] = "health, of design capacity".into();
+        }
+        self.health.set(
+            design_pct.as_deref().unwrap_or("\u{2014}"),
+            &parts.join(" \u{00b7} "),
+        );
     }
 
     fn refresh_discharge(&self, entries: &[Entry], live: &Entry, now: u64) {

@@ -176,7 +176,9 @@ fn draw(area: &gtk::DrawingArea, cr: &gtk::cairo::Context, w: i32, h: i32, d: &P
 pub struct CurveEditor {
     pub group: adw::PreferencesGroup,
     plot: gtk::DrawingArea,
-    list: gtk::ListBox,
+    /// One card per point, two across: six points stacked one per row pushed the plot
+    /// beside them into a tall, narrow column.
+    list: gtk::FlowBox,
     status: gtk::Label,
     apply: gtk::Button,
     points: Rc<RefCell<Vec<Point>>>,
@@ -196,16 +198,18 @@ impl CurveEditor {
         let group = adw::PreferencesGroup::builder()
             .title("Fan curve")
             .description(
-                "Temperature to fan speed, saved with the profile. The shaded band is \
-                 what the firmware would do on its own — a point drawn inside it is \
-                 raised to meet it.",
+                "Temperature to fan speed, saved with the profile. The shaded band is the \
+                 firmware's own curve; a point inside it is raised to meet it.",
             )
             .build();
 
         let data = Rc::new(RefCell::new(PlotData::default()));
+        // Takes whatever the page leaves: it is the one thing on the Fan page worth
+        // looking at while it updates.
         let plot = gtk::DrawingArea::builder()
             .content_height(PLOT_HEIGHT)
-            .margin_bottom(6)
+            .hexpand(true)
+            .vexpand(true)
             .build();
         {
             let data = Rc::clone(&data);
@@ -215,15 +219,20 @@ impl CurveEditor {
             });
         }
 
-        let list = gtk::ListBox::builder()
+        let list = gtk::FlowBox::builder()
             .selection_mode(gtk::SelectionMode::None)
-            .css_classes(["boxed-list"])
+            .homogeneous(true)
+            .min_children_per_line(1)
+            .max_children_per_line(2)
+            .column_spacing(10)
+            .row_spacing(8)
             .build();
 
         let status = gtk::Label::builder()
             .xalign(0.0)
             .wrap(true)
-            .margin_top(6)
+            .hexpand(true)
+            .valign(gtk::Align::Center)
             .css_classes(["dim-label", "caption"])
             .build();
 
@@ -233,24 +242,39 @@ impl CurveEditor {
             .label("Apply")
             .css_classes(["suggested-action"])
             .build();
+        // The status shares the buttons' line: it is one short sentence, and a line of
+        // its own is a line taken from the plot.
         let buttons = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(6)
-            .halign(gtk::Align::End)
-            .margin_top(6)
             .build();
-        buttons.append(&reset);
-        buttons.append(&add);
-        buttons.append(&apply);
+        // Right-aligned in their own box, so they stay put whether or not the status
+        // has anything to say - it hides itself when empty.
+        let actions = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
+            .hexpand(true)
+            .halign(gtk::Align::End)
+            .build();
+        actions.append(&reset);
+        actions.append(&add);
+        actions.append(&apply);
+        buttons.append(&status);
+        buttons.append(&actions);
 
+        // The plot on top, as wide as the page, and the points under it. Side by side
+        // the plot was half the width and the full height, which stretched the curve
+        // into something hard to read.
         let body = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
+            .spacing(10)
+            .vexpand(true)
             .build();
         body.append(&plot);
         body.append(&list);
-        body.append(&status);
         body.append(&buttons);
         group.add(&body);
+        group.set_vexpand(true);
 
         let editor = Rc::new(Self {
             group,
@@ -316,10 +340,9 @@ impl CurveEditor {
             let row = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
                 .spacing(8)
-                .margin_top(6)
-                .margin_bottom(6)
-                .margin_start(12)
-                .margin_end(12)
+                // Padded by `.curve-point` in the window's CSS: margins on the box would
+                // land outside the card, not inside it.
+                .css_classes(["card", "curve-point"])
                 .build();
 
             // Values are set on the adjustment before the handler is connected, so

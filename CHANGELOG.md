@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.7.3 — 2026-11-28
+
+### Changed
+
+- **Every page fits the default 960x700 window without scrolling.** Before, Control
+  scrolled by 822 px, Monitor by 559 and Battery by 267.
+- **Control is now three pages.** *Overview*: six readings in one row, the everyday
+  settings and the temperatures. *Fan*: the curve editor, the plot full-width on top
+  and the points two across beneath it. *Profiles*: saving and deleting profiles,
+  automatic switching, Tuning, and Capabilities collapsed into one row that names
+  anything missing.
+- **Temperatures have plain names** - CPU package, Board, Memory, Battery and so on -
+  with the raw sensor label kept in the subtitle.
+- **Monitor**: the nine charts are a 3x3 grid that fills the window. The toolbar is
+  one row; Notes, Summary, Battery and Delete are in a menu, and the MangoHud launch
+  options and the recording shortcut are in a popover. Chart legends wrap rather than
+  run off a narrow card.
+- **Battery**: the four "Now" rows are cards across the top, the discharge table sits
+  beside the charge chart, and History scrolls within the space left.
+
+### Added
+
+- `examples/render-window.rs`: renders every page of the real window to PNGs and
+  reports how far each one scrolls.
+
 ## 0.7.2 — 2026-11-17
 
 ### Changed

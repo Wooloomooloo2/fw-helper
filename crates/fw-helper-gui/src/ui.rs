@@ -9,14 +9,16 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 const CSS: &str = "
-.stat-value  { font-size: 2.1rem; font-weight: 300; }
+.stat-value  { font-size: 1.6rem; font-weight: 300; }
 .stat-label  { font-size: 0.85rem; opacity: 0.6; }
-.stat-card   { padding: 14px 18px; border-radius: 12px; }
+.stat-card   { padding: 8px 10px; border-radius: 12px; }
 .sensor-crit { opacity: 0.5; font-size: 0.8rem; }
 /* One measurement per card on the Monitor page. The horizontal padding is shared with
    .chart-axis so the time ticks under the column line up with the plots above it. */
 .chart-card  { padding: 8px 8px 6px 8px; }
 .chart-axis  { padding: 0 8px; }
+/* One fan-curve point, as a card in the two-across grid under the plot. */
+.curve-point { padding: 6px 10px; }
 /* The overlay's numbers: tabular figures so a changing value does not shuffle the
    column width every second, which is what makes a 1 Hz readout feel unsettled. */
 .overlay-value { font-size: 1.1rem; font-feature-settings: \"tnum\"; }
@@ -64,12 +66,12 @@ struct Widgets {
     gpu_load: gtk::Label,
     gpu_load_caption: gtk::Label,
     profile: gtk::Label,
-    battery: adw::ActionRow,
     sensors_group: adw::PreferencesGroup,
     /// Sensor rows are created on first sight and updated thereafter — rebuilding
     /// the list every second would make it flicker and lose scroll position.
     sensor_rows: HashMap<String, (adw::ActionRow, gtk::LevelBar)>,
     caps_group: adw::PreferencesGroup,
+    caps_row: adw::ExpanderRow,
     cap_rows: HashMap<String, adw::ActionRow>,
     /// The groups holding every control, kept so they can be switched off wholesale
     /// when there is no daemon to receive what they would send. Per-row sensitivity is
@@ -80,6 +82,7 @@ struct Widgets {
     save_group: adw::PreferencesGroup,
     auto_group: adw::PreferencesGroup,
     tuning_group: adw::PreferencesGroup,
+    fan_group: adw::PreferencesGroup,
     curve: Rc<crate::curve::CurveEditor>,
     monitor: Rc<crate::monitor::MonitorPage>,
     // Controls. Each is refreshed from telemetry, which means every update would
@@ -90,6 +93,9 @@ struct Widgets {
     power_row: adw::SpinRow,
     fan_row: adw::ActionRow,
     fan_auto: gtk::Button,
+    /// The same fan state and release button, on the Fan page above the curve.
+    fan_page_row: adw::ActionRow,
+    fan_page_auto: gtk::Button,
     auto_ac: adw::ComboRow,
     auto_batt: adw::ComboRow,
     park_row: adw::ComboRow,
@@ -102,6 +108,7 @@ struct Widgets {
     gpu_rp0: u32,
     save_entry: adw::EntryRow,
     delete_button: gtk::Button,
+    delete_row: adw::ActionRow,
     saved_profiles: Vec<String>,
     /// Pending debounced sends, so a control that is still being adjusted issues one
     /// command rather than one per step.
@@ -124,10 +131,10 @@ pub fn build(app: &adw::Application) {
     let banner = adw::Banner::builder().revealed(false).build();
     let banner_generation: Rc<Cell<u64>> = Rc::new(Cell::new(0));
 
-    // The numbers worth seeing without scrolling: what the CPU is drawing, how hot it
-    // is, how hard the fan is working, what the whole machine costs, and how busy the
-    // two processors actually are. Draw without load is ambiguous — 15 W could be a
-    // capped machine working hard or an idle one doing nothing.
+    // The numbers worth seeing first: what the CPU is drawing, how hot it is, how hard
+    // the fan is working, what the whole machine costs, and how busy the two processors
+    // actually are. Draw without load is ambiguous — 15 W could be a capped machine
+    // working hard or an idle one doing nothing.
     let power = stat_label();
     let fan = stat_label();
     let cpu_temp = stat_label();
@@ -138,29 +145,38 @@ pub fn build(app: &adw::Application) {
     let gpu_load = stat_label();
     let (gpu_load_card, gpu_load_caption) = stat_card_with_caption(&gpu_load, "gpu load");
 
-    let stats = gtk::Grid::builder()
-        .row_spacing(12)
-        .column_spacing(12)
-        .column_homogeneous(true)
+    // One row of six across the page rather than a two-wide grid three rows deep: the
+    // same six numbers in a third of the height. A flow box rather than a grid, so a
+    // narrow window wraps them into rows of three or two instead of squeezing them.
+    let stats = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .homogeneous(true)
+        .min_children_per_line(2)
+        .max_children_per_line(6)
+        .column_spacing(10)
+        .row_spacing(10)
         .build();
-    // Two by two rather than four across: four cards at this window width squeeze the
-    // values into something you have to read twice.
-    stats.attach(&stat_card(&power, "cpu package"), 0, 0, 1, 1);
-    stats.attach(&stat_card(&cpu_temp, "cpu temperature"), 1, 0, 1, 1);
-    stats.attach(&stat_card(&fan, "fan"), 0, 1, 1, 1);
-    stats.attach(&system_card, 1, 1, 1, 1);
-    // A third row rather than a wider one: the two-across rule above is what keeps
-    // these readable at a glance.
-    stats.attach(&cpu_load_card, 0, 2, 1, 1);
-    stats.attach(&gpu_load_card, 1, 2, 1, 1);
+    for card in [
+        stat_card(&power, "cpu package"),
+        stat_card(&cpu_temp, "cpu temperature"),
+        stat_card(&fan, "fan"),
+        system_card,
+        cpu_load_card,
+        gpu_load_card,
+    ] {
+        stats.append(
+            &gtk::FlowBoxChild::builder()
+                .child(&card)
+                .focusable(false)
+                .build(),
+        );
+    }
 
     let profile = gtk::Label::builder().xalign(0.0).label("—").build();
     let profile_row = adw::ComboRow::builder()
         .title("Profile")
         .subtitle("sets the power limit and the fan curve together")
         .build();
-
-    let battery = adw::ActionRow::builder().title("Battery").build();
 
     let charge_row = adw::SpinRow::builder()
         .title("Charge limit")
@@ -170,7 +186,7 @@ pub fn build(app: &adw::Application) {
 
     let power_row = adw::SpinRow::builder()
         .title("Power limit")
-        .subtitle("sustained CPU watts, saved with the profile; ~32 s to settle")
+        .subtitle("sustained CPU watts; ~32 s to settle")
         .adjustment(&gtk::Adjustment::new(25.0, 8.0, 25.0, 1.0, 1.0, 0.0))
         .build();
 
@@ -206,11 +222,8 @@ pub fn build(app: &adw::Application) {
     let tuning_group = adw::PreferencesGroup::builder()
         .title("Tuning")
         .description(
-            "Per-workload levers, for older games and emulation. Parking the Atom \
-             clusters forces a single hot thread onto a 4.8 GHz P-core instead of a \
-             3.3 GHz one — the case where a game reports itself CPU-bound while no \
-             core looks busy. Both settings are returned to normal whenever the \
-             daemon stops.",
+            "For older games and emulation: parking the Atom clusters puts a hot thread \
+             on a 4.8 GHz P-core. Both are undone whenever the daemon stops.",
         )
         .build();
     tuning_group.add(&park_row);
@@ -235,6 +248,8 @@ pub fn build(app: &adw::Application) {
         .valign(gtk::Align::Center)
         .css_classes(["destructive-action"])
         .build();
+    // Titled with the profile it would delete: the selection it acts on is the
+    // Overview's profile row, which is on another page.
     let delete_row = adw::ActionRow::builder()
         .title("Remove the selected profile")
         .subtitle("only profiles you saved have a file to remove")
@@ -244,10 +259,8 @@ pub fn build(app: &adw::Application) {
     let save_group = adw::PreferencesGroup::builder()
         .title("Your profiles")
         .description(
-            "A profile is a power limit and a fan curve under one name, plus the \
-             power-profiles-daemon mode they run in. Saving captures all three as they \
-             are set right now. The charge limit is left out on purpose: it is a \
-             standing preference, not a performance choice.",
+            "A power limit, a fan curve and a power mode under one name, captured as \
+             they are set now. The charge limit is a standing preference and is left out.",
         )
         .build();
     save_group.add(&save_entry);
@@ -260,20 +273,24 @@ pub fn build(app: &adw::Application) {
     auto_group.add(&auto_ac);
     auto_group.add(&auto_batt);
 
-    let system_group = adw::PreferencesGroup::new();
+    let system_group = adw::PreferencesGroup::builder().title("Settings").build();
     system_group.add(&profile_row);
     system_group.add(&power_row);
-    system_group.add(&fan_row);
-    system_group.add(&battery);
     system_group.add(&charge_row);
+    system_group.add(&fan_row);
 
     let sensors_group = adw::PreferencesGroup::builder()
         .title("Temperatures")
         .build();
-    let caps_group = adw::PreferencesGroup::builder()
+    // One collapsed row, not a row per capability: on a machine where everything is
+    // available they all read "available", which is six rows saying nothing. The
+    // subtitle names whatever is missing, so an unavailable one is still never silent.
+    let caps_row = adw::ExpanderRow::builder()
         .title("Capabilities")
-        .description("What this machine exposes. Unavailable items say why.")
+        .subtitle("what this machine exposes")
         .build();
+    let caps_group = adw::PreferencesGroup::new();
+    caps_group.add(&caps_row);
 
     // Started before the window is assembled so the curve editor can be handed a
     // command sender at construction. The update channel is depth 1 and its send
@@ -287,61 +304,98 @@ pub fn build(app: &adw::Application) {
         })
     };
 
-    // Two columns split by role rather than by size: the left is what you set, the
-    // right is the fan and the readings it reacts to. The curve editor is the tallest
-    // thing in the window and the only one worth looking at while it updates, so
-    // burying it under four groups of controls made it the one feature you had to go
-    // hunting for.
-    let column = || {
+    // Every page is sized to fit a laptop-sized window without scrolling. The scroller
+    // each one sits in is the fallback for a window smaller than that, not the layout.
+    let margin = |b: &gtk::Box| {
+        b.set_margin_top(12);
+        b.set_margin_bottom(12);
+        b.set_margin_start(12);
+        b.set_margin_end(12);
+    };
+    let vbox = |spacing: i32| {
         gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(18)
+            .spacing(spacing)
             .build()
     };
-    let left = column();
-    left.append(&stats);
-    left.append(&system_group);
-    left.append(&tuning_group);
-    left.append(&save_group);
-    left.append(&auto_group);
+    let two_columns = |left: &gtk::Box, right: &gtk::Box| {
+        let columns = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(18)
+            .homogeneous(true)
+            .build();
+        columns.append(left);
+        columns.append(right);
+        columns
+    };
+    let scrolled = |child: &gtk::Box| {
+        gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .child(child)
+            .build()
+    };
 
-    let right = column();
-    right.append(&curve_editor.group);
-    right.append(&sensors_group);
-    right.append(&caps_group);
+    // Overview: the readings, the settings people change, and the temperatures.
+    let overview_left = vbox(18);
+    overview_left.append(&system_group);
+    let overview_right = vbox(18);
+    overview_right.append(&sensors_group);
+    let overview_columns = two_columns(&overview_left, &overview_right);
+    let overview = vbox(18);
+    margin(&overview);
+    overview.append(&stats);
+    overview.append(&overview_columns);
 
-    let columns = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(18)
-        .homogeneous(true)
-        .margin_top(18)
-        .margin_bottom(18)
-        .margin_start(18)
-        .margin_end(18)
+    // Fan: the curve editor on its own, the plot beside its points. It was the tallest
+    // thing in a window it shared with four groups of controls.
+    let fan_group = adw::PreferencesGroup::new();
+    let fan_page_row = adw::ActionRow::builder().title("Fan").build();
+    let fan_page_auto = gtk::Button::builder()
+        .label("Return to EC")
+        .valign(gtk::Align::Center)
         .build();
-    columns.append(&left);
-    columns.append(&right);
+    fan_page_row.add_suffix(&fan_page_auto);
+    fan_group.add(&fan_page_row);
+    let fan_page = vbox(18);
+    margin(&fan_page);
+    fan_page.append(&fan_group);
+    fan_page.append(&curve_editor.group);
 
-    // One scroller around both, not one each. Two independent scroll areas side by
-    // side put two scrollbars in the window and leave the user guessing which one
-    // moves; the columns are close enough in length that scrolling them together
-    // costs nothing.
-    let scroll = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .vexpand(true)
-        .child(&columns)
-        .build();
+    // Profiles: making them, when they switch, and the per-workload levers.
+    let profiles_left = vbox(18);
+    profiles_left.append(&save_group);
+    profiles_left.append(&auto_group);
+    let profiles_right = vbox(18);
+    profiles_right.append(&tuning_group);
+    profiles_right.append(&caps_group);
+    let profiles_columns = two_columns(&profiles_left, &profiles_right);
+    let profiles = vbox(18);
+    margin(&profiles);
+    profiles.append(&profiles_columns);
 
-    // The second page. Its own scroller, because the chart is tall and has nothing to
-    // do with the control column's scroll position.
+    // The Monitor page. Its own scroller, because the chart has nothing to do with the
+    // control pages' scroll position.
     let monitor = crate::monitor::MonitorPage::new(commands.clone());
 
     let stack = adw::ViewStack::new();
     stack.add_titled_with_icon(
-        &scroll,
+        &scrolled(&overview),
         Some("control"),
-        "Control",
-        "preferences-system-symbolic",
+        "Overview",
+        "view-grid-symbolic",
+    );
+    stack.add_titled_with_icon(
+        &scrolled(&fan_page),
+        Some("fan"),
+        "Fan",
+        "weather-windy-symbolic",
+    );
+    stack.add_titled_with_icon(
+        &scrolled(&profiles),
+        Some("profiles"),
+        "Profiles",
+        "power-profile-performance-symbolic",
     );
     stack.add_titled_with_icon(
         &monitor.widget,
@@ -404,18 +458,18 @@ pub fn build(app: &adw::Application) {
         .build();
 
     // Landscape is the default because the machine this runs on is a laptop, but it is
-    // a preference, not a requirement: below this width the columns stack and the
-    // window is exactly the single column it was before. Homogeneous has to come off
-    // with the orientation, or stacking would force the two columns to equal heights.
+    // a preference, not a requirement: below this width every side-by-side pair stacks.
+    // Homogeneous has to come off with the orientation, or stacking would force the two
+    // columns to equal heights.
     match adw::BreakpointCondition::parse("max-width: 800px") {
         Ok(condition) => {
             let breakpoint = adw::Breakpoint::new(condition);
-            breakpoint.add_setter(
-                &columns,
-                "orientation",
-                Some(&gtk::Orientation::Vertical.to_value()),
-            );
-            breakpoint.add_setter(&columns, "homogeneous", Some(&false.to_value()));
+            let vertical = gtk::Orientation::Vertical.to_value();
+            for columns in [&overview_columns, &profiles_columns] {
+                breakpoint.add_setter(columns, "orientation", Some(&vertical));
+                breakpoint.add_setter(columns, "homogeneous", Some(&false.to_value()));
+            }
+            breakpoint.add_setter(&battery_page.columns, "orientation", Some(&vertical));
             // Narrow: the header has no room for the switcher, so it moves to the
             // bottom bar. Both are driven by the same stack, so the page does not change.
             breakpoint.add_setter(&switcher_bar, "reveal", Some(&true.to_value()));
@@ -429,7 +483,13 @@ pub fn build(app: &adw::Application) {
     // Nothing is operable until a snapshot says so. Building these live means the
     // window is briefly - or, with no daemon installed, permanently - a set of
     // controls that accept input and silently discard it.
-    for group in [&system_group, &tuning_group, &save_group, &auto_group] {
+    for group in [
+        &system_group,
+        &tuning_group,
+        &save_group,
+        &auto_group,
+        &fan_group,
+    ] {
         group.set_sensitive(false);
     }
 
@@ -443,28 +503,32 @@ pub fn build(app: &adw::Application) {
         system: system.clone(),
         system_caption,
         profile,
-        battery,
         profile_row: profile_row.clone(),
         profile_names: Vec::new(),
         charge_row: charge_row.clone(),
         power_row: power_row.clone(),
         fan_row: fan_row.clone(),
         fan_auto: fan_auto.clone(),
+        fan_page_row,
+        fan_page_auto: fan_page_auto.clone(),
         auto_ac: auto_ac.clone(),
         auto_batt: auto_batt.clone(),
         save_entry: save_entry.clone(),
         delete_button: delete_button.clone(),
+        delete_row,
         saved_profiles: Vec::new(),
         pending: HashMap::new(),
         in_flight: HashMap::new(),
         sensors_group,
         sensor_rows: HashMap::new(),
         caps_group,
+        caps_row,
         cap_rows: HashMap::new(),
         system_group,
         save_group,
         auto_group,
         tuning_group,
+        fan_group,
         curve: Rc::clone(&curve_editor),
         monitor: Rc::clone(&monitor),
         park_row: park_row.clone(),
@@ -532,9 +596,9 @@ pub fn build(app: &adw::Application) {
             debounce(&w, &tx, "power", move || Command::PowerLimit(value));
         });
     }
-    {
+    for button in [&fan_auto, &fan_page_auto] {
         let tx = commands.clone();
-        fan_auto.connect_clicked(move |_| {
+        button.connect_clicked(move |_| {
             let _ = tx.send(Command::FanAuto);
         });
     }
@@ -961,15 +1025,25 @@ fn sync_controls(w: &mut Widgets, s: &Snapshot) {
     // from the name.
     w.saved_profiles = s.saved_profiles.clone();
     let selected = w.profile_row.selected() as usize;
-    let deletable = w
-        .profile_names
-        .get(selected)
+    let selected_name = w.profile_names.get(selected).cloned();
+    let deletable = selected_name
+        .as_ref()
         .is_some_and(|n| w.saved_profiles.contains(n));
     w.delete_button.set_sensitive(deletable);
+    w.delete_row.set_title(&match &selected_name {
+        Some(name) => format!("Remove \u{201c}{name}\u{201d}"),
+        None => "Remove the selected profile".to_string(),
+    });
+    w.delete_row.set_subtitle(if deletable {
+        "the profile selected on Overview"
+    } else {
+        "built in: only profiles you saved have a file to remove"
+    });
 
     // Handing the fan back is only meaningful while we hold it.
     let ours = matches!(s.fan_mode.as_deref(), Some("manual") | Some("curve"));
     w.fan_auto.set_sensitive(ours);
+    w.fan_page_auto.set_sensitive(ours);
 
     if std::env::var_os("FW_HELPER_DEBUG_WIDGETS").is_some() {
         eprintln!(
@@ -1116,7 +1190,8 @@ fn stat_card_with_caption(value: &gtk::Label, caption: &str) -> (gtk::Widget, gt
         .label(caption)
         .wrap(true)
         .justify(gtk::Justification::Center)
-        .max_width_chars(20)
+        // Narrow enough that six cards fit across a laptop-sized window.
+        .max_width_chars(16)
         .build();
     label.add_css_class("stat-label");
 
@@ -1194,6 +1269,7 @@ fn set_controls_live(w: &Widgets, live: bool) {
     w.save_group.set_sensitive(live);
     w.auto_group.set_sensitive(live);
     w.tuning_group.set_sensitive(live);
+    w.fan_group.set_sensitive(live);
     w.curve.set_live(live);
 }
 
@@ -1262,30 +1338,11 @@ fn apply(w: &mut Widgets, s: &Snapshot) {
 
     w.profile
         .set_label(s.platform_profile.as_deref().unwrap_or("—"));
-    w.fan_row.set_subtitle(&describe_fan(s));
-
-    // Percentage, state, and what is actually left in the pack. Assembled from
-    // whatever is known rather than formatted as one string, so a machine reporting
-    // less drops a clause instead of printing a placeholder — the same rule the system
-    // caption follows. Watt-hours are the figure that compares against a draw in watts;
-    // a percentage on its own cannot answer "how long will this last".
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(p) = s.battery_percent {
-        parts.push(format!("{p}%"));
-    }
-    if let Some(st) = s.battery_status.as_deref() {
-        parts.push(st.to_string());
-    }
-    match (s.battery_wh, s.battery_wh_full) {
-        (Some(wh), Some(full)) => parts.push(format!("{wh:.1} of {full:.1} Wh")),
-        (Some(wh), None) => parts.push(format!("{wh:.1} Wh")),
-        _ => {}
-    }
-    w.battery.set_subtitle(&if parts.is_empty() {
-        "—".to_string()
-    } else {
-        parts.join(" · ")
-    });
+    // The battery's own row went with the Battery page, which says all of it and more;
+    // the system card keeps the percentage and the time left in view here.
+    let fan_line = describe_fan(s);
+    w.fan_row.set_subtitle(&fan_line);
+    w.fan_page_row.set_subtitle(&fan_line);
 
     for sensor in &s.temps {
         let entry = w.sensor_rows.get(&sensor.label).cloned();
@@ -1298,7 +1355,9 @@ fn apply(w: &mut Widgets, s: &Snapshot) {
                     .valign(gtk::Align::Center)
                     .width_request(90)
                     .build();
-                let row = adw::ActionRow::builder().title(&sensor.label).build();
+                let row = adw::ActionRow::builder()
+                    .title(sensor_name(&sensor.label))
+                    .build();
                 row.add_suffix(&bar);
                 w.sensors_group.add(&row);
                 w.sensor_rows
@@ -1309,7 +1368,7 @@ fn apply(w: &mut Widgets, s: &Snapshot) {
 
         let is_control = s.control_sensor.as_deref() == Some(sensor.label.as_str());
         let suffix = if is_control {
-            "  · fan curve input"
+            " · fan curve input"
         } else {
             ""
         };
@@ -1317,19 +1376,84 @@ fn apply(w: &mut Widgets, s: &Snapshot) {
             .critical
             .map(|c| format!(" of {c:.0} °C"))
             .unwrap_or_default();
-        row.set_subtitle(&format!("{:.1} °C{crit}{suffix}", sensor.celsius));
+        // The raw label stays, last and small: it is what `sensors`, the docs and the
+        // recorded sessions call it, and what anyone matching them up needs.
+        row.set_subtitle(&format!(
+            "{:.1} °C{crit}{suffix} · {}",
+            sensor.celsius, sensor.label
+        ));
         bar.set_value(sensor.celsius.clamp(0.0, bar.max_value()));
     }
 
     for (name, ok, why) in &s.capabilities {
         let row = w.cap_rows.entry(name.clone()).or_insert_with(|| {
             let row = adw::ActionRow::builder().title(name).build();
-            w.caps_group.add(&row);
+            w.caps_row.add_row(&row);
             row
         });
         // Unavailable knobs keep their reason visible; a disabled control with no
         // explanation is the thing ADR 0003 exists to prevent.
         row.set_subtitle(if *ok { "available" } else { why });
         row.set_sensitive(*ok);
+    }
+    // Collapsed, the subtitle is all anyone sees, so it names what is missing.
+    let missing: Vec<&str> = s
+        .capabilities
+        .iter()
+        .filter(|(_, ok, _)| !ok)
+        .map(|(name, _, _)| name.as_str())
+        .collect();
+    let total = s.capabilities.len();
+    w.caps_row.set_subtitle(&if missing.is_empty() {
+        format!("all {total} available")
+    } else {
+        format!(
+            "{} of {total} available · missing: {}",
+            total - missing.len(),
+            missing.join(", ")
+        )
+    });
+}
+
+/// A sensor's name for people, from the label the EC publishes.
+///
+/// The board sensors are labelled with chip part numbers (`local_f75397@4c`,
+/// `cpu_f75303@4d`) that vary by board revision, so match on the prefix that says
+/// where the chip sits rather than on the whole label. Anything unrecognised keeps its
+/// own label: an odd name is better than a confident wrong one.
+fn sensor_name(label: &str) -> String {
+    let name = if label == "cpu-package" {
+        // coretemp's package sensor, which carries Tjmax: the CPU's own limit.
+        "CPU package"
+    } else if label.starts_with("peci") {
+        // The same silicon, as the EC reads it over PECI. This is what drives the fan.
+        "CPU (as the EC reads it)"
+    } else if label.starts_with("cpu_") {
+        "Board, beside the CPU"
+    } else if label.starts_with("local_") {
+        "Board"
+    } else if label.starts_with("ddr") {
+        "Memory"
+    } else if label.starts_with("battery") {
+        "Battery"
+    } else {
+        label
+    };
+    name.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sensor_name;
+
+    #[test]
+    fn sensors_get_plain_names_and_unknown_ones_keep_theirs() {
+        assert_eq!(sensor_name("cpu-package"), "CPU package");
+        assert_eq!(sensor_name("peci-temp"), "CPU (as the EC reads it)");
+        assert_eq!(sensor_name("cpu_f75303@4d"), "Board, beside the CPU");
+        assert_eq!(sensor_name("local_f75397@4c"), "Board");
+        assert_eq!(sensor_name("ddr_f75303@4d"), "Memory");
+        assert_eq!(sensor_name("battery_temp@b"), "Battery");
+        assert_eq!(sensor_name("acpitz"), "acpitz");
     }
 }

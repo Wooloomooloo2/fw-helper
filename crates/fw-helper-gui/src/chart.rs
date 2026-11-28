@@ -258,7 +258,13 @@ const BATTERY_CRIT_C: f64 = 49.9;
 
 /// Two lines: the title (and a note), then the series and their latest values.
 const HEADER_H: f64 = 30.0;
+/// The legend's extra line, when a narrow card cannot fit every series on one.
+const LEGEND_LINE_H: f64 = 12.0;
+/// The plot height when the whole column is drawn onto one surface. The window's cards
+/// size the plot from whatever height the grid gives them instead, down to
+/// [`MIN_PLOT_H`].
 const PLOT_H: f64 = 84.0;
+const MIN_PLOT_H: f64 = 48.0;
 /// Space between cards when the whole column is drawn onto one surface. The live
 /// widget gets this from the box's spacing plus the cards' own padding instead.
 #[allow(dead_code)]
@@ -298,9 +304,9 @@ pub const METRICS: [Metric; 9] = [
     Metric::Battery,
 ];
 
-/// Height of one card's drawing area: its header, its plot and its own time axis.
-pub fn card_height() -> i32 {
-    (HEADER_H + PLOT_H + AXIS_H) as i32
+/// The least height a card can be drawn legibly in: header, a short plot, the axis.
+pub fn min_card_height() -> i32 {
+    (HEADER_H + LEGEND_LINE_H + MIN_PLOT_H + AXIS_H) as i32
 }
 
 /// Height of a card's time axis.
@@ -586,6 +592,7 @@ impl ChartStack {
         let widget = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(10)
+            .vexpand(true)
             .build();
 
         let empty = gtk::Label::builder()
@@ -600,19 +607,25 @@ impl ChartStack {
             .selection_mode(gtk::SelectionMode::None)
             .homogeneous(true)
             .min_children_per_line(1)
-            .max_children_per_line(2)
+            // Three across makes nine cards three rows, which is what lets the whole
+            // set fit a laptop-sized window without scrolling.
+            .max_children_per_line(3)
             .column_spacing(10)
             .row_spacing(10)
+            .vexpand(true)
             .build();
 
         let mut areas = Vec::new();
         for metric in METRICS {
+            // A minimum, not a size: the cards share whatever height the page has, and
+            // the plot inside each takes what its header and axis leave.
             let area = gtk::DrawingArea::builder()
-                .content_height(card_height())
-                // Below this the two-line header no longer fits, so the box drops to
-                // one column instead of squeezing.
-                .width_request(330)
+                .content_height(min_card_height())
+                // Below this a legend wraps more than once, so the box drops a column
+                // instead of squeezing.
+                .width_request(260)
                 .hexpand(true)
+                .vexpand(true)
                 .build();
             let for_draw = Rc::clone(&data);
             area.set_draw_func(move |_area, cr, w, h| {
@@ -626,6 +639,7 @@ impl ChartStack {
             let card = gtk::Box::builder()
                 .orientation(gtk::Orientation::Vertical)
                 .css_classes(["card", "chart-card"])
+                .vexpand(true)
                 .build();
             card.append(&area);
             let child = gtk::FlowBoxChild::builder()
@@ -680,7 +694,7 @@ pub fn draw_metric(
     d: &ChartData,
     p: Palette,
 ) {
-    let (w, _h) = (f64::from(w), f64::from(h));
+    let (w, h) = (f64::from(w), f64::from(h));
     if d.samples.is_empty() {
         return;
     }
@@ -693,11 +707,14 @@ pub fn draw_metric(
     } = geometry(w, d);
     let x_of = x_mapper(w, d);
     let strip = strip(metric, &p, &d.samples);
-    draw_strip(cr, &p, &strip, d, 0.0, w, &x_of, t_min, t_span, plot_w);
+    // The card is as tall as the grid makes it, so the plot takes whatever the header
+    // and the axis leave rather than a fixed height that would scroll the page.
+    let size = PlotSize::Fill(h - AXIS_H - 4.0);
+    let bottom = draw_strip(cr, &p, &strip, d, 0.0, w, size, &x_of, t_min, t_span, plot_w);
     draw_time_axis(
         cr,
         &p,
-        HEADER_H + PLOT_H + 4.0,
+        bottom + 4.0,
         w,
         t_min,
         t_min + t_span,
@@ -762,7 +779,17 @@ pub fn draw(cr: &gtk::cairo::Context, w: i32, h: i32, d: &ChartData, p: Palette)
 
         let strip = strip(metric, &p, &d.samples);
         draw_strip(
-            cr, &p, &strip, d, top, w, &x_of, geo.t_min, geo.t_span, geo.plot_w,
+            cr,
+            &p,
+            &strip,
+            d,
+            top,
+            w,
+            PlotSize::Fixed(PLOT_H),
+            &x_of,
+            geo.t_min,
+            geo.t_span,
+            geo.plot_w,
         );
         draw_time_axis(
             cr,
@@ -825,6 +852,29 @@ fn rounded_rect(cr: &gtk::cairo::Context, x: f64, y: f64, w: f64, h: f64, radius
     cr.close_path();
 }
 
+/// How tall a strip's plot is.
+#[derive(Clone, Copy)]
+enum PlotSize {
+    /// Exactly this many pixels, whatever the header needs - the single-surface render.
+    Fixed(f64),
+    /// Whatever is left of this height once the header is drawn - a card in the window,
+    /// which the grid sizes to fill the page.
+    Fill(f64),
+}
+
+/// A series' legend entry: its colour and the text after the swatch.
+struct LegendEntry {
+    colour: (f64, f64, f64),
+    text: String,
+    width: f64,
+}
+
+/// Swatch plus its gap, before an entry's text.
+const SWATCH_W: f64 = 11.0;
+/// Space after an entry's text, before the next swatch.
+const ENTRY_GAP: f64 = 14.0;
+
+/// Draw one strip and return the y of its plot's bottom edge, where the axis goes.
 #[allow(clippy::too_many_arguments)]
 fn draw_strip(
     cr: &gtk::cairo::Context,
@@ -833,14 +883,59 @@ fn draw_strip(
     d: &ChartData,
     top: f64,
     w: f64,
+    size: PlotSize,
     x_of: &impl Fn(f64) -> f64,
     t_min: f64,
     t_span: f64,
     plot_w: f64,
-) {
+) -> f64 {
     let (r, g, b) = p.ink;
-    let plot_top = top + HEADER_H;
-    let plot_bottom = plot_top + PLOT_H;
+
+    // The legend is laid out before anything is drawn, because a card a third of the
+    // window wide cannot fit four series on one line, and the second line it wraps onto
+    // comes out of the plot's height.
+    let entries: Vec<LegendEntry> = strip
+        .series
+        .iter()
+        .map(|&(name, colour, accessor)| {
+            let latest = d.samples.iter().rev().find_map(accessor);
+            let text = match latest {
+                Some(v) if strip.unit == "rpm" => format!("{name} {v:.0} {}", strip.unit),
+                Some(v) if strip.unit == "W" => format!("{name} {v:.1} {}", strip.unit),
+                Some(v) => format!("{name} {v:.0}{}", strip.unit),
+                None => format!("{name} \u{2013}"),
+            };
+            let width = cr
+                .text_extents(&text)
+                .map(|e| e.x_advance())
+                .unwrap_or(60.0);
+            LegendEntry {
+                colour,
+                text,
+                width,
+            }
+        })
+        .collect();
+    let mut lines: Vec<Vec<&LegendEntry>> = vec![Vec::new()];
+    let mut cursor = PAD_L;
+    for e in &entries {
+        let need = SWATCH_W + e.width;
+        let line = lines.last_mut().expect("at least one line");
+        if !line.is_empty() && cursor + need > w - PAD_R {
+            lines.push(vec![e]);
+            cursor = PAD_L + need + ENTRY_GAP;
+        } else {
+            line.push(e);
+            cursor += need + ENTRY_GAP;
+        }
+    }
+    let header_h = HEADER_H + LEGEND_LINE_H * (lines.len() - 1) as f64;
+    let plot_h = match size {
+        PlotSize::Fixed(h) => h,
+        PlotSize::Fill(h) => (h - header_h).max(MIN_PLOT_H),
+    };
+    let plot_top = top + header_h;
+    let plot_bottom = plot_top + plot_h;
 
     // Upper bound: the strip's natural ceiling, raised only if the data actually goes
     // above it. Inflating unconditionally is what turns a percentage axis into 0-105
@@ -862,7 +957,7 @@ fn draw_strip(
         y_max = y_max.max(*value);
     }
     let y_span = (y_max - strip.y_min).max(1.0);
-    let y_of = |v: f64| plot_bottom - ((v - strip.y_min) / y_span).clamp(0.0, 1.0) * PLOT_H;
+    let y_of = |v: f64| plot_bottom - ((v - strip.y_min) / y_span).clamp(0.0, 1.0) * plot_h;
 
     // --- header, line one: the title, and a note about the newest sample.
     cr.set_source_rgba(r, g, b, 0.80);
@@ -880,36 +975,32 @@ fn draw_strip(
         .unwrap_or(60.0);
     prepare(cr);
     if let Some(note) = &strip.note {
+        // Cut to the card rather than drawn off its edge: a third of the window is not
+        // always room for a sentence beside a title.
+        let x = PAD_L + title_w + 10.0;
+        let note = fit_text(cr, note, w - PAD_R - x);
         cr.set_source_rgba(r, g, b, 0.50);
-        cr.move_to(PAD_L + title_w + 10.0, top + 11.0);
-        let _ = cr.show_text(note);
+        cr.move_to(x, top + 11.0);
+        let _ = cr.show_text(&note);
     }
 
-    // --- line two: a swatch, name and latest value per series, left to right. Its own
-    // line rather than beside the title, because the cards are half the window wide and
-    // four series beside a title do not fit.
-    let mut cursor = PAD_L;
-    for &(name, colour, accessor) in &strip.series {
-        let latest = d.samples.iter().rev().find_map(accessor);
-        let text = match latest {
-            Some(v) if strip.unit == "rpm" => format!("{name} {v:.0} {}", strip.unit),
-            Some(v) if strip.unit == "W" => format!("{name} {v:.1} {}", strip.unit),
-            Some(v) => format!("{name} {v:.0}{}", strip.unit),
-            None => format!("{name} \u{2013}"),
-        };
-        cr.set_source_rgb(colour.0, colour.1, colour.2);
-        cr.rectangle(cursor, top + 18.5, 7.0, 7.0);
-        let _ = cr.fill();
-        cursor += 11.0;
-        // Text in ink, never in the series colour: the swatch beside it carries identity.
-        cr.set_source_rgba(r, g, b, 0.75);
-        cr.move_to(cursor, top + 25.0);
-        let _ = cr.show_text(&text);
-        cursor += cr
-            .text_extents(&text)
-            .map(|e| e.x_advance())
-            .unwrap_or(60.0)
-            + 14.0;
+    // --- line two (and three, on a narrow card): a swatch, name and latest value per
+    // series, left to right. Its own line rather than beside the title, because the
+    // cards are a fraction of the window wide and four series beside a title do not fit.
+    for (i, line) in lines.iter().enumerate() {
+        let y = top + LEGEND_LINE_H * i as f64;
+        let mut cursor = PAD_L;
+        for e in line {
+            cr.set_source_rgb(e.colour.0, e.colour.1, e.colour.2);
+            cr.rectangle(cursor, y + 18.5, 7.0, 7.0);
+            let _ = cr.fill();
+            cursor += SWATCH_W;
+            // Text in ink, never in the series colour: the swatch carries identity.
+            cr.set_source_rgba(r, g, b, 0.75);
+            cr.move_to(cursor, y + 25.0);
+            let _ = cr.show_text(&e.text);
+            cursor += e.width + ENTRY_GAP;
+        }
     }
 
     // --- grid: solid hairlines, one shade off the surface. Never dashed, so that
@@ -1026,6 +1117,24 @@ fn draw_strip(
         }
         let _ = cr.stroke();
     }
+    plot_bottom
+}
+
+/// `text`, shortened with an ellipsis until it fits `max` pixels in the current font.
+fn fit_text(cr: &gtk::cairo::Context, text: &str, max: f64) -> String {
+    let width = |t: &str| cr.text_extents(t).map(|e| e.x_advance()).unwrap_or(0.0);
+    if width(text) <= max {
+        return text.to_string();
+    }
+    let mut chars: Vec<char> = text.chars().collect();
+    while !chars.is_empty() {
+        chars.pop();
+        let candidate = format!("{}\u{2026}", chars.iter().collect::<String>().trim_end());
+        if width(&candidate) <= max {
+            return candidate;
+        }
+    }
+    String::new()
 }
 
 /// Round an axis maximum up to a multiple of 2 x 10^k, so the half-way gridline lands

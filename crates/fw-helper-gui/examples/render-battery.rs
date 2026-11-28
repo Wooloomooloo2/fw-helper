@@ -14,6 +14,7 @@ use adw::prelude::*;
 mod chart;
 
 #[path = "../src/battery.rs"]
+#[allow(dead_code)]
 mod battery;
 
 fn main() {

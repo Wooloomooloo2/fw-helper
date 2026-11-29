@@ -867,7 +867,12 @@ project. Order follows usefulness, not the Windows changelog.
   layout. Verified with vkcube through the installed daemon; **not yet with a real game**.
 - [ ] **Step 0: re-baseline on BIOS 03.04** - `scripts/rebaseline.sh`, never yet run.
 - [ ] PPD mismatch display (Windows shows when the OS power mode disagrees).
-- [ ] Keyboard backlight and power LED.
+- [ ] Keyboard backlight and power LED. **Found 2026-11-29**: the backlight was dark with
+  the EC reading `chromeos::kbd_backlight` = 0 while UPower still reported 6/100, most
+  likely left at 0 by a suspend/resume. UPower `SetBrightness 50` lit it at once (sysfs
+  50), so the hardware and `cros_kbd_led_backlight` are fine. Fn+Space cycles it inside
+  the EC, so UPower's cached value can drift. A fw-helper control should read sysfs
+  rather than trust UPower's value, and re-apply on resume as the charge limit does.
 - [ ] Refresh-rate switching (60 / max / auto).
 - [ ] Firmware snapshot script.
 - [ ] Game auto-profiles.

@@ -130,7 +130,10 @@ pub fn mangohud_config_dir() -> PathBuf {
 pub fn mangohud_configs() -> [(&'static str, String); 2] {
     let every = format!("{WRITTEN_BY}{MANGOHUD_CONF}");
     let per_second = every.replace("\nlog_interval=0\n", "\nlog_interval=1000\n");
-    [("fw-helper.conf", every), ("fw-helper-per-second.conf", per_second)]
+    [
+        ("fw-helper.conf", every),
+        ("fw-helper-per-second.conf", per_second),
+    ]
 }
 
 /// Write the configs into the home folder, where a game inside Steam's container can

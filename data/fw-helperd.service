@@ -82,6 +82,9 @@ PrivateTmp=yes
 # /run/fw-helper, for the one-line status file an in-game overlay reads. systemd
 # creates it on start and removes it on stop, which is the property that matters: a
 # stale line outliving the daemon would show a game numbers that stopped being true.
+# Steam's runtime container cannot see /run, so the daemon also writes a copy to
+# /dev/shm/fw-helper/hud (this sandbox leaves /dev/shm alone), and ExecStopPost removes
+# that copy on every stop - including a crash - to keep the same property.
 #
 # Note what is NOT here. Reading per-engine GPU load could have gone through the xe
 # PMU, which needs perf_event_open - a syscall in systemd's @debug group and therefore

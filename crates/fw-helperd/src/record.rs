@@ -33,6 +33,17 @@ const SESSION_DIR: &str = "/var/lib/fw-helper/sessions";
 /// a game numbers that stopped being true some time ago.
 const HUD_DIR: &str = "/run/fw-helper";
 
+/// A second copy of the HUD line, for games inside Steam's runtime container.
+///
+/// Steam runs Proton games under pressure-vessel, which shares the host's `/dev/shm`,
+/// `/tmp` and home into the container but not `/run`, so `cat /run/fw-helper/hud` read
+/// nothing in every Steam game (measured 2026-11-29 against Cyberpunk 2077's process).
+/// `/tmp` is out because the unit sets `PrivateTmp=yes`; `/dev/shm` is untouched by the
+/// sandbox. It is world-writable, so [`shared_dir_ready`] refuses a directory anyone but
+/// root could have planted. `fw-helper-restore-fan` deletes the file on every stop of
+/// the unit, standing in for what `RuntimeDirectory=` does for `/run/fw-helper`.
+pub const SHARED_HUD_DIR: &str = "/dev/shm/fw-helper";
+
 /// Both of the above move under `$XDG_RUNTIME_DIR` when the daemon is running on the
 /// session bus, which is the existing development mode and is never used in production
 /// — the systemd unit does not set it. Without this, iterating on recording would need
@@ -370,21 +381,63 @@ pub fn hud_line(t: &Telemetry, u: &Usage, ctx: &Context, recording: Option<&Stat
 /// never catch a half-written line.
 pub fn write_hud(line: &str) {
     let dir = hud_dir();
-    if std::fs::create_dir_all(&dir).is_err() {
-        return;
+    if std::fs::create_dir_all(&dir).is_ok() {
+        publish(&dir, line);
     }
+    // Development mode has no business writing into a shared system location.
+    if !dev_mode() {
+        let shared = PathBuf::from(SHARED_HUD_DIR);
+        if shared_dir_ready(&shared) {
+            publish(&shared, line);
+        }
+    }
+}
+
+fn publish(dir: &std::path::Path, line: &str) {
     let tmp = dir.join("hud.tmp");
-    if std::fs::write(&tmp, format!("{line}\n")).is_err() {
-        return;
+    if std::fs::write(&tmp, format!("{line}\n")).is_ok() {
+        let _ = std::fs::rename(&tmp, dir.join("hud"));
     }
-    let _ = std::fs::rename(&tmp, hud_file());
+}
+
+static SHARED_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// Create the shared directory, or accept an existing one only if root owns it and
+/// nobody else can write to it. In a world-writable parent, anything else could be a
+/// symlink or a directory planted to redirect root's writes. Refusing costs only the
+/// in-game line for Steam games, and says so once.
+fn shared_dir_ready(dir: &std::path::Path) -> bool {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let meta = match std::fs::symlink_metadata(dir) {
+        Ok(m) => m,
+        Err(_) => {
+            let made = std::fs::DirBuilder::new().mode(0o755).create(dir);
+            match made.and_then(|()| std::fs::symlink_metadata(dir)) {
+                Ok(m) => m,
+                Err(_) => return false,
+            }
+        }
+    };
+    let safe = meta.file_type().is_dir() && meta.uid() == 0 && meta.mode() & 0o022 == 0;
+    if !safe && !SHARED_REFUSED.swap(true, Ordering::Relaxed) {
+        eprintln!(
+            "{} exists and is not a root-owned directory; not publishing the HUD line \
+             there, so games inside Steam's container will not show it",
+            dir.display()
+        );
+    }
+    safe
 }
 
 /// Remove the HUD file on shutdown, so nothing reads numbers from a daemon that is no
 /// longer running. systemd's `RuntimeDirectory=` covers the ordinary case; this covers
-/// a daemon started by hand.
+/// a daemon started by hand. The shared copy is also removed by `ExecStopPost=`, which
+/// is what covers a crash.
 pub fn clear_hud() {
     let _ = std::fs::remove_file(hud_file());
+    if !dev_mode() && shared_dir_ready(std::path::Path::new(SHARED_HUD_DIR)) {
+        let _ = std::fs::remove_file(PathBuf::from(SHARED_HUD_DIR).join("hud"));
+    }
 }
 
 #[cfg(test)]

@@ -52,7 +52,8 @@ pub fn present(parent: &gtk::Widget, first: Option<PathBuf>) {
                 .hscrollbar_policy(gtk::PolicyType::Never)
                 .propagate_natural_height(true)
                 .max_content_height(400)
-                .min_content_width(340)
+                // width_request, not min_content_width: see the Open popover in monitor.rs.
+                .width_request(340)
                 .child(&add_list)
                 .build(),
         )

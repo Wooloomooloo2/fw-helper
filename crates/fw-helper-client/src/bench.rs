@@ -35,10 +35,28 @@ pub const MANGOHUD_KEEP_DAYS: u64 = 14;
 pub const MANGOHUD_IDLE_SECS: f64 = 600.0;
 
 /// Steam launch option logging every frame: FPS and the 1 % / 0.1 % lows.
+///
+/// The config is named under `$HOME`, not `/usr/share`, because Steam runs Proton games
+/// inside its runtime container (pressure-vessel), which has its own `/usr`: the
+/// packaged copy is at `/run/host/usr/share/...` in there, so MangoHud found no config,
+/// ran on defaults and logged nothing. Home is shared into the container, and Steam
+/// hands launch options to `/bin/sh -c`, which expands `$HOME`. See
+/// [`install_mangohud_configs`].
 pub const LAUNCH_EVERY_FRAME: &str =
-    "MANGOHUD=1 MANGOHUD_CONFIGFILE=/usr/share/fw-helper/mangohud/fw-helper.conf %command%";
+    "MANGOHUD=1 MANGOHUD_CONFIGFILE=$HOME/.config/fw-helper/mangohud/fw-helper.conf %command%";
 /// Steam launch option logging once a second: average FPS only, a far smaller log.
-pub const LAUNCH_PER_SECOND: &str = "MANGOHUD=1 MANGOHUD_CONFIGFILE=/usr/share/fw-helper/mangohud/fw-helper-per-second.conf %command%";
+pub const LAUNCH_PER_SECOND: &str = "MANGOHUD=1 \
+MANGOHUD_CONFIGFILE=$HOME/.config/fw-helper/mangohud/fw-helper-per-second.conf %command%";
+
+/// The shipped config, compiled in so the copy in the home folder always matches the
+/// binary that wrote it.
+const MANGOHUD_CONF: &str = include_str!("../../../data/mangohud/fw-helper.conf");
+
+const WRITTEN_BY: &str = concat!(
+    "### Written by fw-helper, which rewrites this file whenever it changes: edits here\n",
+    "### are lost. To customise, copy it and point MANGOHUD_CONFIGFILE at the copy.\n",
+    "###\n",
+);
 
 fn home() -> PathBuf {
     std::env::var_os("HOME")
@@ -97,6 +115,38 @@ pub fn mangohud_dir() -> PathBuf {
 
 pub fn ensure_mangohud_dir() {
     let _ = fs::create_dir_all(mangohud_dir());
+    install_mangohud_configs();
+}
+
+/// `~/.config/fw-helper/mangohud`, where the launch options point.
+pub fn mangohud_config_dir() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".config"))
+        .join("fw-helper/mangohud")
+}
+
+/// The two configs the launch options name: every frame, and once a second.
+pub fn mangohud_configs() -> [(&'static str, String); 2] {
+    let every = format!("{WRITTEN_BY}{MANGOHUD_CONF}");
+    let per_second = every.replace("\nlog_interval=0\n", "\nlog_interval=1000\n");
+    [("fw-helper.conf", every), ("fw-helper-per-second.conf", per_second)]
+}
+
+/// Write the configs into the home folder, where a game inside Steam's container can
+/// read them (see [`LAUNCH_EVERY_FRAME`]). Only rewritten when the content differs, so
+/// an upgrade updates them and an unchanged one costs a read.
+pub fn install_mangohud_configs() {
+    let dir = mangohud_config_dir();
+    if fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    for (name, text) in mangohud_configs() {
+        let path = dir.join(name);
+        if fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+            let _ = fs::write(&path, text);
+        }
+    }
 }
 
 fn unix_now() -> f64 {
@@ -496,6 +546,27 @@ pub fn delete_saved(csv: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_launch_options_name_the_configs_written_and_reach_into_steams_container() {
+        let configs = mangohud_configs();
+        let launches = [LAUNCH_EVERY_FRAME, LAUNCH_PER_SECOND];
+        for (launch, (name, _)) in launches.iter().zip(&configs) {
+            let config = format!("MANGOHUD_CONFIGFILE=$HOME/.config/fw-helper/mangohud/{name} ");
+            assert!(launch.contains(&config), "{launch}");
+            // /usr inside Steam's runtime container is not the host's.
+            assert!(!launch.contains("/usr/"), "{launch}");
+        }
+        let (every, per_second) = (&configs[0].1, &configs[1].1);
+        assert!(every.lines().any(|l| l == "log_interval=0"));
+        assert!(per_second.lines().any(|l| l == "log_interval=1000"));
+        assert!(!per_second.lines().any(|l| l == "log_interval=0"));
+        // The status line must come from somewhere the container can see too; /run is
+        // not shared into it.
+        for (_, text) in &configs {
+            assert!(text.lines().any(|l| l == "exec=cat /dev/shm/fw-helper/hud"));
+        }
+    }
 
     #[test]
     fn a_raw_log_goes_once_no_unsaved_recording_needs_it() {

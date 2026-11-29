@@ -34,6 +34,7 @@ fn main() -> ExitCode {
     // both are no-ops on a machine that was never tuned.
     restore_cores(&fs);
     restore_gpu(&fs);
+    clear_shared_hud();
 
     // Only the fan decides the exit code. As `ExecStopPost=` with `ignore_errors=no`,
     // failing here marks the unit's stop as failed, and that signal is reserved for the
@@ -71,6 +72,23 @@ fn restore_cores(fs: &Sysfs) {
              Nothing else on this machine will bring them back — write 1 to each \
              /sys/devices/system/cpu/cpu*/online by hand"
         ),
+    }
+}
+
+/// Delete the daemon's in-game status line from `/dev/shm`, so a game keeps showing
+/// nothing rather than numbers from a daemon that has died. `/run/fw-helper/hud` needs
+/// no help - `RuntimeDirectory=` removes it - but the copy for Steam's container lives
+/// outside the unit's runtime directory (see `SHARED_HUD_DIR` in fw-helperd's
+/// `record.rs`). The parent is world-writable, so only a root-owned directory nobody
+/// else can write to is touched.
+fn clear_shared_hud() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = std::path::Path::new("/dev/shm/fw-helper");
+    let Ok(meta) = std::fs::symlink_metadata(dir) else {
+        return;
+    };
+    if meta.file_type().is_dir() && meta.uid() == 0 && meta.mode() & 0o022 == 0 {
+        let _ = std::fs::remove_file(dir.join("hud"));
     }
 }
 

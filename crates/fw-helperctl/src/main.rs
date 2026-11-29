@@ -645,6 +645,9 @@ fn throttle_note(s: &Snapshot) -> String {
 }
 
 fn record(action: Option<&str>, name: Option<&str>) {
+    // The keyboard shortcut runs this with no window open, so this may be the only
+    // fw-helper client that ever runs before a game is launched.
+    fw_helper_client::bench::ensure_mangohud_dir();
     let (d, _version) = match connect() {
         Ok(pair) => pair,
         Err(e) => {

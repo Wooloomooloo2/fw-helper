@@ -121,11 +121,16 @@ into the frame before presentation, so the compositor never learns an overlay ex
 fw-helper feeds it what it cannot know:
 
 ```
-MANGOHUD=1 MANGOHUD_CONFIGFILE=/usr/share/fw-helper/mangohud/fw-helper.conf %command%
+MANGOHUD=1 MANGOHUD_CONFIGFILE=$HOME/.config/fw-helper/mangohud/fw-helper.conf %command%
 ```
 
-as Steam launch options. That adds the power limit being enforced, who owns the fan, the
-active profile, the battery pack temperature, and whether a recording is running.
+as Steam launch options. fw-helper writes that config into your home folder whenever its
+window or `fw-helperctl` runs, so open fw-helper once after installing. It is not the copy
+in `/usr/share/fw-helper/mangohud/`: Steam runs Proton games inside its own runtime
+container, whose `/usr` is not your system's, and MangoHud finds no config there.
+
+The config adds the power limit being enforced, who owns the fan, the active profile, the
+battery pack temperature, and whether a recording is running.
 
 **It is also where fw-helper's frame rate comes from.** The same config has MangoHud log
 every frame to `~/.local/share/fw-helper/mangohud/`, which fw-helper reads: live on the
@@ -140,7 +145,7 @@ option instead: the same config logging once a second, about half a megabyte an 
 Saved runs then have the average FPS for every second but no frame times. The choice is
 per game, and the Monitor page has both launch options with copy buttons. To use your own
 MangoHud config instead, add its four logging lines (`output_folder`, `autostart_log`,
-`log_interval`, `log_duration`) from `/usr/share/fw-helper/mangohud/fw-helper.conf`.
+`log_interval`, `log_duration`) from `~/.config/fw-helper/mangohud/fw-helper.conf`.
 
 **It also adds GPU load, which MangoHud cannot show on this laptop.** Measured with
 MangoHud 0.6.9.1: its Intel support is i915-only, and this board runs `xe`, so it

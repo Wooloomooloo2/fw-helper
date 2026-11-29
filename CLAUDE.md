@@ -40,9 +40,22 @@ actually exposes. **Do not re-derive hardware facts — they are measured and re
 
 ### Resume here
 
+**Newest (2026-11-29): 0.7.4 built, not yet confirmed installed.** It fixes Steam games
+logging no frames (the container trap below) and the squashed Open menu. First things
+with the user: confirm the install (`md5sum /usr/bin/fw-helper` = `bbac4d5c...`,
+`/usr/libexec/fw-helperd` = `f04233f4...`, `/dev/shm/fw-helper/hud` root-owned and
+updating), that each game's Steam launch option now names
+`$HOME/.config/fw-helper/mangohud/fw-helper.conf`, then check from **inside** a running
+game via `/proc/<pid>/root`: config readable, a log growing in
+`~/.local/share/fw-helper/mangohud/`, `REC m:ss` in the HUD after Ctrl+Shift+F5 (the
+shortcut itself is installed and verified firing, 2026-11-29 journal). **Every Steam run
+before 0.7.4 has no FPS**, including the Cyberpunk runs of 2026-11-28. GNOME hides
+notification banners over a fullscreen game, so the HUD line is the only in-game record
+indicator. Earlier:
+
 **Newest (2026-11-17): 0.7.0 brought the Windows benchmarking workflow** (ADR 0016) - read
 M10 in `docs/plan.md`. First things to do with the user: install 0.7.0, launch a real game
-with `MANGOHUD=1 MANGOHUD_CONFIGFILE=/usr/share/fw-helper/mangohud/fw-helper.conf %command%`,
+with `MANGOHUD=1 MANGOHUD_CONFIGFILE=$HOME/.config/fw-helper/mangohud/fw-helper.conf %command%` (0.7.4; the `/usr/share` path is invisible inside Steam's container),
 press Record / Stop in the Monitor page and check the FPS card, the saved run's FPS and the
 summary. Also unverified: that the Ctrl+Shift+F5 GNOME shortcut fires inside a fullscreen
 game. Then M10 step 0, `scripts/rebaseline.sh`. Earlier:
@@ -513,6 +526,7 @@ All of these cost real time once. Do not rediscover them.
 | A **disconnected** GUI still looks operable | Sensitivity is decided by `sync_controls` from a snapshot, which cannot run with no daemon — so controls keep whatever state they were built with. Cold-started against no daemon, every control accepted input and discarded it, which reads as "the app does nothing" rather than "nothing is installed". Build controls insensitive; gate the groups on connection, and let per-row capability sensitivity sit underneath |
 | **A CI gate nobody watches is not a gate** | CI went red on 2026-08-18, the day the GTK4 GUI crate landed, and stayed red for a month across nine pushes — noticed only when a failure email got read. `ubuntu-latest` carries no `libgtk-4-dev`/`libadwaita-1-dev`, so `cargo clippy --all-targets` died in `gtk4-sys`'s build script in **17 seconds**, and every step after it — `cargo test --all`, the D-Bus XML check, the PPD-ordering check, the ADR 0010 dependency check — never ran once. A job that fails in seconds is failing *before* your code, not because of it. Meanwhile `cargo deny` was rejecting the workspace's own crates: the allowlist said `GPL-3.0` and the crates declare `GPL-3.0-only`, a different SPDX identifier, and `wildcards = "deny"` caught our own path dependencies (needs `allow-wildcard-paths` **and** `publish.workspace = true` on each member, since workspace fields are not inherited unless asked for) |
 | **The OS upgrade purged fw-helper** | Ubuntu 26.10 replaced the `dbus` daemon with `dbus-broker`, and the package hard-depended on `dbus`, so the release upgrade removed *and purged* it: daemon gone, `/var/lib/fw-helper` deleted with the saved charge limit and every recorded session, and the battery charging to 100% with nothing saying so (found 2026-11-15). Depend on the virtual `default-dbus-system-bus \| dbus-system-bus`; dbus-broker still reads `/etc/dbus-1/system.d`. The build also lost `cargo` and the GTK/libadwaita `-dev` packages - after any release upgrade, check `systemctl is-active fw-helperd` and the charge limit first |
+| **Steam games run in a container with its own `/usr` and no `/run`** | Proton games run under pressure-vessel (Steam Linux Runtime). Its `/usr` is the runtime's, so a host path like `/usr/share/fw-helper/mangohud/fw-helper.conf` does not exist there (the host copy is at `/run/host/usr/share/...`), and `/run/fw-helper` is not shared at all. MangoHud loaded, found no config, ran on defaults: **no frame log in any Steam game**, and a blank fw-helper line, while vkcube on the host worked. Measured 2026-11-29 via `/proc/<game pid>/root`. Home, `/tmp` and `/dev/shm` *are* shared, so configs go in `~/.config/fw-helper/mangohud` and the HUD line is mirrored to `/dev/shm/fw-helper/hud`. **Check anything a game must read through `/proc/<pid>/root/...` of a real Steam game**, not from the host |
 | **MangoHud logs nothing into a folder that does not exist** | `output_folder` expands `~` but is never created; MangoHud prints `Failed to write log file` per row on the game's stderr and carries on. fw-helper's clients create `~/.local/share/fw-helper/mangohud` (`bench::ensure_mangohud_dir`). Measured 2026-11-16, MangoHud 0.8.4 |
 | MangoHud's `elapsed` is **nanoseconds since logging began** | Not a wall clock, and the file name has only local time to the second. Rows are anchored to the file's **mtime** (its newest row) instead - `frames::parse_mangohud`. The log is written incrementally, so the tail of the newest file is a live frame rate |
 | `vkcube`'s frame rate is the **display's refresh**, not a performance figure | It read 120 fps in one run and 60 in the next minutes later with the same config - FIFO present follows whatever rate the panel is at. Checked that MangoHud's `exec=` line costs nothing (60 with and without). Never benchmark with vkcube |

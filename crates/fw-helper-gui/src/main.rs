@@ -32,7 +32,7 @@ USAGE:
 
 The overlay is an ordinary window. On GNOME/Wayland no ordinary window can be kept
 above a fullscreen game, so for numbers inside one, use MangoHud - it is loaded into
-the game itself. See /usr/share/fw-helper/mangohud/fw-helper.conf.
+the game itself. The Monitor page has the Steam launch options.
 ";
 
 /// `SIGINT` and `SIGTERM`. Spelled out rather than pulling in libc for two integers.

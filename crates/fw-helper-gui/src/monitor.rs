@@ -212,7 +212,10 @@ impl MonitorPage {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_height(true)
             .max_content_height(460)
-            .min_content_width(380)
+            // Not min_content_width: with the horizontal policy at Never the scroller
+            // asks for its child's *minimum* width and ignores that property, and the
+            // rows' labels wrap, so the popover shrank until they broke every letter.
+            .width_request(380)
             .child(&open_list)
             .build();
         let popover = gtk::Popover::builder().child(&open_scroll).build();

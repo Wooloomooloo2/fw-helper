@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.7.4 — 2026-11-29
+
+### Fixed
+
+- **Steam games logged no frames, so saved runs had no FPS.** Steam runs Proton games
+  inside its own runtime container, whose `/usr` is not the host's, so the launch
+  option's `/usr/share/fw-helper/mangohud/fw-helper.conf` did not exist for MangoHud: it
+  loaded, found no config, and ran on its defaults. fw-helper now writes its configs to
+  `~/.config/fw-helper/mangohud/` whenever the window or `fw-helperctl` runs, and the
+  launch options point there. **Update each game's Steam launch options** to:
+
+  ```
+  MANGOHUD=1 MANGOHUD_CONFIGFILE=$HOME/.config/fw-helper/mangohud/fw-helper.conf %command%
+  ```
+
+  Found on Cyberpunk 2077 (2026-11-29); every earlier Steam run was affected. vkcube,
+  which the 0.7.0 testing used, runs outside the container and never showed it.
+- **fw-helper's line in MangoHud was blank in Steam games**, for the same reason: the
+  container does not share `/run`, where the line was published. The daemon now also
+  writes it to `/dev/shm/fw-helper/hud`, which the container does share, and
+  `fw-helper-restore-fan` removes it on every stop of the unit, as `RuntimeDirectory=`
+  does for `/run`. This is what shows `REC m:ss` in game while recording.
+- **The Open menu on the Monitor page broke run names every letter or two.** It had
+  shrunk to 107 px wide; it is now 442. The Compare dialog's Add Run menu had the same
+  fault and has the same fix.
+
 ## 0.7.3 — 2026-11-28
 
 ### Changed
